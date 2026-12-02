@@ -94,6 +94,9 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
     // Alarm state currently shown as a notification (UNKNOWN = none showing)
     private var shownAlarmNotificationState = AlarmStates.UNKNOWN
 
+    // True once sensors and periodic ticks have been started in this service instance
+    private var monitoringStarted = false
+
     private val _uiState = MutableStateFlow(WatchUiState())
     val uiState: StateFlow<WatchUiState> = _uiState.asStateFlow()
 
@@ -122,6 +125,11 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
         accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         alerter = Alerter(this)
 
+        // An alarm notification left over from a previous process (e.g. killed during a
+        // WARNING/ALARM) is not tracked by shownAlarmNotificationState, so
+        // cancelAlarmNotification() would never clear it. Nothing is alarming yet.
+        notificationManager.cancel(ALARM_NOTIFICATION_ID)
+
         // Initialize WakeLock for keeping CPU awake during periodic sends
         val powerManager = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SensorDataService:periodicSend")
@@ -136,15 +144,12 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
         Log.d(tag, "SensorDataService started, action=${intent?.action}")
         // Actions triggered from the alarm notification buttons
         when (intent?.action) {
-            ACTION_DISMISS_ALARM -> {
-                dismissAlarm()
-                return START_STICKY
-            }
-            ACTION_PAUSE_ALARMS -> {
-                requestPauseAlarms(PAUSE_10_MIN_SECONDS)
-                return START_STICKY
-            }
+            ACTION_DISMISS_ALARM -> dismissAlarm()
+            ACTION_PAUSE_ALARMS -> requestPauseAlarms(PAUSE_10_MIN_SECONDS)
         }
+        // A notification action can be the intent that creates this service (for example
+        // after the process was killed), so it must not skip starting the monitoring.
+        if (intent?.action != null && monitoringStarted) return START_STICKY
 
         if (ENABLE_CONTINUOUS_WAKELOCK_TEST && !wakeLock.isHeld) {
             wakeLock.acquire()
@@ -157,6 +162,7 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
         handler.post(periodicTickRunnable)
         // First settings send after a short delay to allow initial node connection
         handler.postDelayed(settingsRunnable, 2000L)
+        monitoringStarted = true
         return START_STICKY
     }
 
@@ -171,6 +177,9 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
             Log.w(tag, "TEMP WAKELOCK TEST: wakelock RELEASED in onDestroy")
         }
         alerter.release()
+        // Don't leave a non-swipeable "SEIZURE ALARM" behind once nothing drives it
+        notificationManager.cancel(ALARM_NOTIFICATION_ID)
+        shownAlarmNotificationState = AlarmStates.UNKNOWN
     }
 
     // ---------------------------------------------------------------- sensors
