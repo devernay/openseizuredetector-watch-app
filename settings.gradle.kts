@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Open Seizure Detector Watch"
 include(":app")
- 
+ include(":bleprobe")
