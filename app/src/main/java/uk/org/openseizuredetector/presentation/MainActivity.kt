@@ -2,7 +2,6 @@ package uk.org.openseizuredetector.presentation
 
 import android.Manifest
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
@@ -80,10 +79,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // No BIND_AUTO_CREATE: the service must only be created by startAndBindService(),
+        // after the permission request has been answered. Auto-creating it here ran
+        // SensorDataService.onCreate() -> startForeground(type health) while the
+        // permission dialog was still open. The binding connects as soon as the
+        // service is started.
         bindService(
             Intent(this, SensorDataService::class.java),
             serviceConnection,
-            Context.BIND_AUTO_CREATE
+            0
         )
         isBound = true
     }
