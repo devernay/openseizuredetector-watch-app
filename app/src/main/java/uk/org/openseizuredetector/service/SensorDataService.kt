@@ -149,6 +149,9 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
         }
         // A notification action can be the intent that creates this service (for example
         // after the process was killed), so it must not skip starting the monitoring.
+        // On API 34+ this start path needs the HIGH_SAMPLING_RATE_SENSORS declaration in
+        // AndroidManifest.xml: without it, onCreate() -> startForeground(type health)
+        // throws SecurityException when no body-sensor permission is granted.
         if (intent?.action != null && monitoringStarted) return START_STICKY
 
         if (ENABLE_CONTINUOUS_WAKELOCK_TEST && !wakeLock.isHeld) {
@@ -177,9 +180,8 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
             Log.w(tag, "TEMP WAKELOCK TEST: wakelock RELEASED in onDestroy")
         }
         alerter.release()
-        // Don't leave a non-swipeable "SEIZURE ALARM" behind once nothing drives it
+        // Don't leave an ongoing "SEIZURE ALARM" notification behind once nothing drives it
         notificationManager.cancel(ALARM_NOTIFICATION_ID)
-        shownAlarmNotificationState = AlarmStates.UNKNOWN
     }
 
     // ---------------------------------------------------------------- sensors
