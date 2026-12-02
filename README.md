@@ -13,3 +13,5 @@ and the discussion here:  https://github.com/orgs/OpenSeizureDetector/discussion
 
 
 Graham (graham@openseizuredetector.org.uk)
+
+Building from source on Linux, macOS or Windows: see [BUILDING.md](BUILDING.md).
