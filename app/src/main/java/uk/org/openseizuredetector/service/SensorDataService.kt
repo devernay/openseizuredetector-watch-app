@@ -579,6 +579,8 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
     }
 
     private fun createNotificationChannel() {
+        // Channels only exist from API 26; NotificationCompat ignores the channel id below that
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notification_channel_name),

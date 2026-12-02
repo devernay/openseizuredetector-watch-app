@@ -2,12 +2,15 @@ package uk.org.openseizuredetector.service
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Handler
+import android.os.Build
 import android.os.Looper
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 
@@ -25,8 +28,19 @@ class Alerter(private val context: Context) {
     private enum class Mode { OFF, WARNING, ALARM_SOUND, ALARM_VIBRATE }
 
     private val tag = "Alerter"
-    private val vibrator = context.getSystemService(VibratorManager::class.java).defaultVibrator
-    private val vibrationAttrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)
+    private val vibrator: Vibrator =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(VibratorManager::class.java).defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        }
+
+    // Pre-API-33 equivalent of VibrationAttributes.USAGE_ALARM (bypasses DND the same way)
+    private val alarmAudioAttrs: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ALARM)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
     private val handler = Handler(Looper.getMainLooper())
     private val hasSpeaker =
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUDIO_OUTPUT)
@@ -82,7 +96,21 @@ class Alerter(private val context: Context) {
 
     private fun vibrate(pattern: LongArray) {
         vibrator.cancel()
-        vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), vibrationAttrs)
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                vibrator.vibrate(
+                    VibrationEffect.createWaveform(pattern, 0),
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)
+                )
+
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), alarmAudioAttrs)
+
+            else ->
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, 0, alarmAudioAttrs)
+        }
     }
 
     private fun startBeep() {
