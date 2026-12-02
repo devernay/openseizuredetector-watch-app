@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
+import android.os.PowerManager
 import android.util.Log
 
 /**
@@ -31,11 +32,22 @@ class Alerter(private val context: Context) {
     private val hasSpeaker =
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUDIO_OUTPUT)
 
+    // The beep is re-armed with postDelayed() on the main looper, which does not run
+    // while the CPU is suspended, so without this the audible alarm could stop once
+    // the screen times out. Not reference-counted: every acquire(timeout) restarts the
+    // timeout, so the lock is held while beeping and lapses by itself if the beep loop
+    // ever stops without stopBeep().
+    private val beepWakeLock: PowerManager.WakeLock =
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OSD:alarmBeep")
+            .apply { setReferenceCounted(false) }
+
     private var toneGenerator: ToneGenerator? = null
     private var mode = Mode.OFF
 
     private val beepRunnable = object : Runnable {
         override fun run() {
+            beepWakeLock.acquire(BEEP_WAKELOCK_TIMEOUT_MS)
             try {
                 toneGenerator?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, BEEP_DURATION_MS)
             } catch (e: Exception) {
@@ -94,11 +106,13 @@ class Alerter(private val context: Context) {
                 return
             }
         }
+        beepWakeLock.acquire(BEEP_WAKELOCK_TIMEOUT_MS)
         handler.post(beepRunnable)
     }
 
     private fun stopBeep() {
         handler.removeCallbacks(beepRunnable)
+        if (beepWakeLock.isHeld) beepWakeLock.release()
         toneGenerator?.let {
             try {
                 it.stopTone()
@@ -113,5 +127,8 @@ class Alerter(private val context: Context) {
     companion object {
         private const val BEEP_DURATION_MS = 800
         private const val BEEP_INTERVAL_MS = 1500L
+
+        // Comfortably longer than one beep interval, so the lock never lapses between beeps
+        private const val BEEP_WAKELOCK_TIMEOUT_MS = BEEP_INTERVAL_MS + 1000L
     }
 }
