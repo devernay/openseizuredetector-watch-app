@@ -25,6 +25,14 @@ adb logcat -s OsdBleProbe     # everything shown on screen is also logged here
 3. If advertising works, open the OSD phone app and select the data source **BLE2**. Scan, and pick the watch. It is listed under the watch's Bluetooth name, not sorted to the top like a PineTime.
    - The probe logs `phone read ACC_FMT`, the subscriptions, and `phone STATUS write #n: alarmState=…` after every 5 s analysis window.
 4. Leave it running for more than 20 min and check whether the phone reconnects after the advertising address rotates. Turning the phone's Bluetooth off and on forces a reconnect.
+   - After every disconnect the probe restarts advertising and logs `advertising restarted after disconnect #n: OK`. If that line appears and the phone still does not reconnect, the cause is on the phone side: it reconnects only to the stored MAC address, and the probe does not bond, so a rotated private address is not recognised.
+   - If that line does not appear, the watch is no longer advertising and the test says nothing about address rotation.
+
+## Limitations
+
+- **Packet size.** Each acceleration notification carries at most 3 frames (18 bytes), as a PineTime does, whatever MTU is negotiated. The phone's BLE2 data source discards the rest of a notification when its 125-sample buffer fills (Android_Pebble_SD `SdDataSourceBLE2.java`, loop variable `i` reused). With 3 frames per notification that costs 1 frame per 5 s window; with MTU-sized packets (30 frames at MTU 185) it would cost 25 frames, 1 s in every 6 s, without any visible error.
+- **Screen on only.** The probe keeps the screen on (`FLAG_KEEP_SCREEN_ON`), so the accelerometer rate and BLE behaviour it reports are for an awake CPU. It cannot show whether streaming survives screen-off / CPU suspend.
+- **Battery.** The battery level is answered on read but never notified. The phone clears its "have settings" flag every 60 s and only sets it on a battery update, so if the phone is still on its startup screen it can stall at "Waiting for seizure detector settings".
 
 Please send the full log (`adb logcat -d -s OsdBleProbe > probe-<model>.txt`) with any report.
 

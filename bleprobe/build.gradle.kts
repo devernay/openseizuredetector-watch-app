@@ -28,3 +28,8 @@ android {
         jvmTarget = "11"
     }
 }
+
+dependencies {
+    // JVM unit tests only (Ble2PackingTest); the APK itself has no dependencies
+    testImplementation(libs.junit)
+}

@@ -51,7 +51,9 @@ import kotlin.math.roundToInt
  *
  * Everything is shown on screen and logged under tag "OsdBleProbe" (adb logcat -s OsdBleProbe).
  */
-@Suppress("MissingPermission") // permissions are requested in onCreate; failures are logged
+// Permissions are requested in onCreate. The BLE steps only run once the Bluetooth
+// permissions are granted (see start()), and HR registration is wrapped in safe {}.
+@Suppress("MissingPermission")
 class ProbeActivity : Activity(), SensorEventListener {
 
     private val tag = "OsdBleProbe"
@@ -80,6 +82,7 @@ class ProbeActivity : Activity(), SensorEventListener {
     private var hrNotifyEnabled = false
     private var accFmtRead = false
     private var notificationInFlight = false
+    private var advertisingRestarts = 0
 
     // Rate measurement
     private var rateWindowStartNs = 0L
@@ -121,11 +124,15 @@ class ProbeActivity : Activity(), SensorEventListener {
         start()
     }
 
-    private fun requiredPermissions(): List<String> = buildList {
+    private fun bluetoothPermissions(): List<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            add(Manifest.permission.BLUETOOTH_ADVERTISE)
-            add(Manifest.permission.BLUETOOTH_CONNECT)
+            listOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            emptyList() // install-time BLUETOOTH / BLUETOOTH_ADMIN before API 31
         }
+
+    private fun requiredPermissions(): List<String> = buildList {
+        addAll(bluetoothPermissions())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             add("android.permission.health.READ_HEART_RATE")
         } else {
@@ -137,6 +144,15 @@ class ProbeActivity : Activity(), SensorEventListener {
         reportDevice()
         reportSensors()
         startSensors()
+        // On API 31+ openGattServer(), startAdvertising() and getBondState() throw
+        // SecurityException without these, which would crash the probe and lose the log.
+        val missingBt = bluetoothPermissions().filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missingBt.isNotEmpty()) {
+            log("RESULT: Bluetooth permission denied ($missingBt) - BLE peripheral test skipped; grant it in Settings and restart the probe")
+            return
+        }
         startBle()
     }
 
@@ -196,8 +212,9 @@ class ProbeActivity : Activity(), SensorEventListener {
             log("accelerometer registered at 25 Hz: $ok")
         }
         hrSensor?.let {
-            val ok = sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
-            log("heart-rate registered: $ok")
+            // Without the body-sensor permission this may fail or throw; log it either way
+            val ok = safe { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+            log("heart-rate registered: ${ok ?: "SecurityException (permission denied)"}")
         }
     }
 
@@ -354,7 +371,11 @@ class ProbeActivity : Activity(), SensorEventListener {
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
             handler.removeCallbacks(advertiseTimeout)
-            log("RESULT: advertising OSD service 0x85E9 OK - select this watch in the OSD phone app (BLE2)")
+            if (advertisingRestarts == 0) {
+                log("RESULT: advertising OSD service 0x85E9 OK - select this watch in the OSD phone app (BLE2)")
+            } else {
+                log("advertising restarted after disconnect #$advertisingRestarts: OK - the watch is reconnectable")
+            }
         }
 
         override fun onStartFailure(errorCode: Int) {
@@ -382,11 +403,14 @@ class ProbeActivity : Activity(), SensorEventListener {
         override fun onConnectionStateChange(dev: BluetoothDevice, status: Int, newState: Int) {
             ui {
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    log("CONNECTED: ${dev.address} '${safe { dev.name }}' bond=${dev.bondState}")
+                    log("CONNECTED: ${dev.address} '${safe { dev.name }}' bond=${safe { dev.bondState }}")
                     device = dev
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     log("disconnected: ${dev.address} status=$status (frames sent=$framesSent, status writes=$statusWrites)")
-                    if (dev == device) resetConnection()
+                    if (dev == device) {
+                        resetConnection()
+                        restartAdvertising()
+                    }
                 }
             }
         }
@@ -486,7 +510,23 @@ class ProbeActivity : Activity(), SensorEventListener {
         accQueue.clear()
     }
 
-    private fun framesPerNotification() = ((mtu - 3) / 6).coerceAtLeast(1)
+    /**
+     * Android stacks commonly stop a connectable legacy advertisement when a central
+     * connects. Restart it after a disconnect, so a failed reconnect can only mean the
+     * phone could not find this address (README step 4), not that nothing is advertising.
+     */
+    private fun restartAdvertising() {
+        val adv = advertiser ?: return
+        advertisingRestarts++
+        try {
+            adv.stopAdvertising(advertiseCallback)
+        } catch (e: Exception) {
+            log("stopAdvertising before restart: $e")
+        }
+        startAdvertising()
+    }
+
+    private fun framesPerNotification() = Ble2Packing.framesPerNotification(mtu)
 
     /**
      * Send whole x,y,z frames only, one notification in flight at a time, and nothing until
@@ -498,17 +538,14 @@ class ProbeActivity : Activity(), SensorEventListener {
         if (!accNotifyEnabled || !accFmtRead || notificationInFlight) return
         val n = framesPerNotification()
         if (accQueue.size < n) return
-        val bytes = ByteArray(n * 6)
-        for (i in 0 until n) {
-            val f = accQueue.removeFirst()
-            for (j in 0 until 3) {
-                val v = f[j].toInt()
-                bytes[i * 6 + j * 2] = (v and 0xff).toByte()          // little-endian
-                bytes[i * 6 + j * 2 + 1] = ((v shr 8) and 0xff).toByte()
-            }
-        }
+        // Only dequeue once notify() has accepted the packet; otherwise retry the same
+        // frames on the next sensor event or onNotificationSent().
+        val bytes = Ble2Packing.pack(accQueue.take(n))
         notificationInFlight = notify(dev, accDataChar, bytes)
-        if (notificationInFlight) framesSent += n
+        if (notificationInFlight) {
+            repeat(n) { accQueue.removeFirst() }
+            framesSent += n
+        }
     }
 
     private fun notifyHr(hr: Int) {
