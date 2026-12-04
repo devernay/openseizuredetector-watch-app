@@ -3,8 +3,10 @@ agp = "9.2.1"
 kotlin = "2.2.10"
 playServicesWearable = "19.0.0"
 composeBom = "2024.09.00"
-composeMaterial = "1.2.1"
-composeFoundation = "1.2.1"
+# Wear Compose (compose-material and compose-foundation share this ref; keep them equal).
+# >=1.4.1 is required: older versions crash on API 34+ reading Settings.Global "reduce_motion"
+# (SecurityException). Do not bump to 1.7.x until compileSdk 37 / AGP 9.1 (1.7.x aar-metadata).
+wearCompose = "1.6.2"
 wearToolingPreview = "1.0.0"
 activityCompose = "1.12.2"
 coreSplashscreen = "1.0.1"
@@ -19,8 +21,8 @@ ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
 ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
 ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
-compose-material = { group = "androidx.wear.compose", name = "compose-material", version.ref = "composeMaterial" }
-compose-foundation = { group = "androidx.wear.compose", name = "compose-foundation", version.ref = "composeFoundation" }
+compose-material = { group = "androidx.wear.compose", name = "compose-material", version.ref = "wearCompose" }
+compose-foundation = { group = "androidx.wear.compose", name = "compose-foundation", version.ref = "wearCompose" }
 wear-tooling-preview = { group = "androidx.wear", name = "wear-tooling-preview", version.ref = "wearToolingPreview" }
 activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "coreSplashscreen" }
