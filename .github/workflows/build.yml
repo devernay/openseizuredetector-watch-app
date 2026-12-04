@@ -1,0 +1,61 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # Unprefixed task names run in every module listed in settings.gradle.kts, so a
+      # new module (e.g. :bleprobe) is built, linted and tested without editing this file.
+      - name: Build and lint all modules, run unit tests (if any exist)
+        run: ./gradlew --stacktrace assembleDebug lintDebug testDebugUnitTest
+
+      # testDebugUnitTest succeeds as NO-SOURCE when a module has no tests, so a green
+      # build says nothing about tests. Report the real count and warn when it is zero.
+      - name: Report unit-test count
+        shell: bash
+        run: |
+          total=0
+          for f in */build/test-results/testDebugUnitTest/TEST-*.xml; do
+            [ -e "$f" ] || continue
+            n=$(grep -o '<testsuite [^>]*' "$f" | grep -o ' tests="[0-9]*"' | grep -o '[0-9][0-9]*')
+            total=$((total + ${n:-0}))
+          done
+          echo "Unit tests run: $total" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$total" -eq 0 ]; then
+            echo "::warning::No unit tests ran (testDebugUnitTest was NO-SOURCE). This job only checks build and lint."
+          fi
+
+      - name: Upload debug APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-apks
+          path: '*/build/outputs/apk/debug/*.apk'
+          if-no-files-found: error
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports
+          path: |
+            */build/reports/
+            */build/test-results/
+          if-no-files-found: ignore
