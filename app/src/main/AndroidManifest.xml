@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <attribution android:tag="health_monitoring"
                  android:label="@string/attribution_health_monitoring" />
@@ -9,6 +10,17 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
+    <!-- Normal (install-time) permission. On API 34+ declaring it satisfies the
+         runtime prerequisite of a "health" foreground service, so startForeground()
+         no longer throws SecurityException when BODY_SENSORS / READ_HEART_RATE is
+         not (yet) granted. Accelerometer monitoring then runs without heart rate.
+         Required even though the app does not sample above 200 Hz: it is the only
+         install-time way to meet the prerequisite, and it is what keeps boot,
+         sticky-restart and notification-action starts from crashing. Do not remove
+         it without another way to meet the prerequisite. -->
+    <uses-permission
+        android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS"
+        tools:ignore="HighSamplingRate" />
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
