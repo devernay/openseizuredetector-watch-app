@@ -28,9 +28,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Link-loss pulses are timed with setExactAndAllowWhileIdle() so they still happen
-         while the CPU is suspended. Granted by default on API 31-32; on API 33+ the user
-         must allow "Alarms & reminders", otherwise the app falls back to inexact
-         setAndAllowWhileIdle(). Not needed (and ignored) below API 31. -->
+         while the CPU is suspended. Not needed (and ignored) below API 31. Pre-granted on
+         API 31-33 (the user can revoke it). On API 34+ it is denied by default for new
+         installs of apps targeting 33+ (kept on upgrade from an earlier Android version,
+         denied after backup/restore): the user must allow "Alarms & reminders". Without
+         it the app falls back to inexact setAndAllowWhileIdle(), which may fire many
+         minutes late in Doze. In practice, fresh installs on Wear OS 5/6 take that path. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application

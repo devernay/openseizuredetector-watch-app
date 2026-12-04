@@ -22,6 +22,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -94,9 +95,12 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
 
     // Alerting suppression: the effective mute deadline from linkPolicy, i.e. the phone's
     // muted_until_ms, or a local mute the phone has not confirmed (see LinkAlertPolicy).
-    private var pausedUntilMillis = 0L
-    private var dismissGraceUntilMillis = 0L
-    private var lastAlarmStateMillis = 0L
+    // These deadlines and timestamps are SystemClock.elapsedRealtime() values, so that a
+    // wall-clock step neither stretches a mute nor hides a link loss.
+    private var pausedUntilElapsed = 0L
+    private var pauseIsWatchOnly = false
+    private var dismissGraceUntilElapsed = 0L
+    private var lastAlarmStateElapsed = 0L
     private var lastAlarmLatencyMs = -1L
     private var lastAlarmStateSeq = -1L
 
@@ -113,8 +117,8 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
     private val alarmManager by lazy { getSystemService(ALARM_SERVICE) as AlarmManager }
     private lateinit var linkCheckIntent: PendingIntent
 
-    // Wall-clock time of the pending link-check alarm, 0 if none
-    private var scheduledLinkCheckAtMs = 0L
+    // Elapsed-realtime trigger time of the pending link-check alarm, 0 if none
+    private var scheduledLinkCheckAtElapsed = 0L
     private var loggedInexactAlarms = false
 
     /**
@@ -127,7 +131,7 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != ACTION_LINK_CHECK) return
             Log.d(tag, "link check alarm")
-            scheduledLinkCheckAtMs = 0
+            scheduledLinkCheckAtElapsed = 0
             refreshLinkState()
         }
     }
@@ -159,7 +163,11 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
         hrSensor = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE)
         accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         alerter = Alerter(this)
-        linkPolicy = LinkAlertPolicy(System::currentTimeMillis)
+        linkPolicy = LinkAlertPolicy(
+            elapsed = SystemClock::elapsedRealtime,
+            wall = System::currentTimeMillis,
+            lastFaultPulseAtElapsed = readLastFaultPulseAt(),
+        )
         vibrateOnLinkLoss = readVibrateOnLinkLoss()
         _uiState.update { it.copy(vibrateOnLinkLoss = vibrateOnLinkLoss) }
 
@@ -308,35 +316,38 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
             }
             Log.d(tag, "handleAlarmState: state=$state phrase=$phrase")
 
-            lastAlarmStateMillis = now
+            lastAlarmStateElapsed = SystemClock.elapsedRealtime()
             if (roundTripMs >= 0) {
                 lastAlarmLatencyMs = roundTripMs
                 lastAlarmStateSeq = accelSeq
                 logAlarmLatency(accelSeq, roundTripMs, phoneProcessingMs)
             }
+            // muted_until_ms is the phone's wall clock: converted to elapsed time, once, here
             linkPolicy.onAlarmState(state, mutedUntilMs)
-            pausedUntilMillis = linkPolicy.mutedUntilMs()
+            pausedUntilElapsed = linkPolicy.mutedUntilElapsed()
+            pauseIsWatchOnly = linkPolicy.muteIsWatchOnly()
             // A fresh OK/MUTE from the phone means the dismiss has been processed
             if (state == AlarmStates.OK || state == AlarmStates.MUTE) {
-                dismissGraceUntilMillis = 0
+                dismissGraceUntilElapsed = 0
             }
             _uiState.update {
                 it.copy(
                     alarmState = state,
                     alarmPhrase = phrase,
                     phoneConnected = true,
-                    pausedUntilMillis = pausedUntilMillis,
+                    pausedUntilElapsedMs = pausedUntilElapsed,
+                    pauseIsWatchOnly = pauseIsWatchOnly,
                     audibleAlarmEnabled = audibleAlarmEnabled,
                     vibrateOnlyAlerts = vibrateOnlyAlerts,
                     audibleWarningEnabled = audibleWarningEnabled,
                     lastAlarmLatencyMs = lastAlarmLatencyMs,
                     lastAlarmStateAgeMs = 0,
-                    lastAlarmStateAtMillis = now,
+                    lastAlarmStateAtElapsedMs = lastAlarmStateElapsed,
                     lastAlarmStateSeq = lastAlarmStateSeq,
                 )
             }
             updateAlerting()
-            // Ends any link loss; gives the single pulse on entry into FAULT/NETFAULT
+            // Ends any link loss; gives the fault pulse once a FAULT/NETFAULT is confirmed
             checkLink()
         } catch (e: Exception) {
             Log.e(tag, "Error parsing alarm state", e)
@@ -506,17 +517,62 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
         checkLink()
     }
 
-    private fun readVibrateOnLinkLoss(): Boolean = try {
-        prefs.getBoolean(PREF_VIBRATE_ON_LINK_LOSS, true)
-    } catch (e: IllegalStateException) {
-        // Credential-encrypted storage is unavailable before the first unlock
-        Log.w(tag, "Cannot read preferences yet, using default", e)
-        true
+    // No component is directBootAware, so credential-encrypted prefs are always available here.
+    private fun readVibrateOnLinkLoss(): Boolean = prefs.getBoolean(PREF_VIBRATE_ON_LINK_LOSS, true)
+
+    /**
+     * Last fault-pulse time from a previous process, so a crash/restart loop cannot repeat
+     * the fault pulse. Elapsed time restarts at boot: see restoredLastFaultPulseAt().
+     */
+    private fun readLastFaultPulseAt(): Long = restoredLastFaultPulseAt(
+        storedAtElapsed = if (prefs.contains(PREF_LAST_FAULT_PULSE_ELAPSED)) {
+            prefs.getLong(PREF_LAST_FAULT_PULSE_ELAPSED, 0L)
+        } else {
+            null
+        },
+        storedBootCount = if (prefs.contains(PREF_LAST_FAULT_PULSE_BOOT_COUNT)) {
+            prefs.getInt(PREF_LAST_FAULT_PULSE_BOOT_COUNT, -1)
+        } else {
+            null
+        },
+        currentBootCount = readBootCount(),
+        nowElapsed = SystemClock.elapsedRealtime(),
+    )
+
+    private fun saveLastFaultPulseAt(atElapsed: Long) {
+        val bootCount = readBootCount()
+        prefs.edit {
+            putLong(PREF_LAST_FAULT_PULSE_ELAPSED, atElapsed)
+            if (bootCount != null) {
+                putInt(PREF_LAST_FAULT_PULSE_BOOT_COUNT, bootCount)
+            } else {
+                remove(PREF_LAST_FAULT_PULSE_BOOT_COUNT)
+            }
+        }
+    }
+
+    /**
+     * Settings.Global.BOOT_COUNT (public, API 24+, @Readable without a target-SDK limit),
+     * or null if it cannot be read. Guarded anyway: a restricted Settings.Global read
+     * (reduce_motion inside Wear Compose 1.2.1 at targetSdk 36, PR #8) crashed this app.
+     */
+    private fun readBootCount(): Int? = try {
+        Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT)
+    } catch (e: Settings.SettingNotFoundException) {
+        Log.w(tag, "BOOT_COUNT not set", e)
+        null
+    } catch (e: RuntimeException) {
+        // SecurityException or a provider failure: fall back to the elapsed-time test
+        Log.w(tag, "Cannot read BOOT_COUNT", e)
+        null
     }
 
     private fun applyMute() {
-        pausedUntilMillis = linkPolicy.mutedUntilMs()
-        _uiState.update { it.copy(pausedUntilMillis = pausedUntilMillis) }
+        pausedUntilElapsed = linkPolicy.mutedUntilElapsed()
+        pauseIsWatchOnly = linkPolicy.muteIsWatchOnly()
+        _uiState.update {
+            it.copy(pausedUntilElapsedMs = pausedUntilElapsed, pauseIsWatchOnly = pauseIsWatchOnly)
+        }
         updateAlerting()
     }
 
@@ -527,7 +583,7 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
     fun dismissAlarm() {
         Log.i(tag, "dismissAlarm()")
         // Keep local alerts quiet until the phone confirms with a fresh OK/MUTE state
-        dismissGraceUntilMillis = System.currentTimeMillis() + DISMISS_GRACE_MS
+        dismissGraceUntilElapsed = SystemClock.elapsedRealtime() + DISMISS_GRACE_MS
         updateAlerting()
         sendUserAction(JSONObject().put("action", "accept"))
     }
@@ -535,10 +591,10 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
     // --------------------------------------------------------------- alerting
 
     private fun updateAlerting() {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val state = _uiState.value
-        val suppressed = now < pausedUntilMillis ||
-                now < dismissGraceUntilMillis ||
+        val suppressed = now < pausedUntilElapsed ||
+                now < dismissGraceUntilElapsed ||
                 !state.phoneConnected
         when {
             suppressed -> {
@@ -617,8 +673,8 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
 
     /** Refresh the age shown in the UI, then re-evaluate the link (tick and alarm paths). */
     private fun refreshLinkState() {
-        val alarmStateAgeMs = if (lastAlarmStateMillis > 0) {
-            System.currentTimeMillis() - lastAlarmStateMillis
+        val alarmStateAgeMs = if (lastAlarmStateElapsed > 0) {
+            SystemClock.elapsedRealtime() - lastAlarmStateElapsed
         } else {
             -1L
         }
@@ -633,10 +689,17 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
             _uiState.update { it.copy(phoneConnected = decision.phoneConnected) }
             updateAlerting()
         }
-        if (decision.mutedUntilMs != pausedUntilMillis) {
-            // A local mute expired
-            pausedUntilMillis = decision.mutedUntilMs
-            _uiState.update { it.copy(pausedUntilMillis = pausedUntilMillis) }
+        if (decision.mutedUntilElapsedMs != pausedUntilElapsed ||
+            decision.muteIsWatchOnly != pauseIsWatchOnly
+        ) {
+            // The effective mute changed (e.g. a local mute expired): a running phone
+            // ALARM/WARNING must resume now, not with the next /osd/alarm_state
+            pausedUntilElapsed = decision.mutedUntilElapsedMs
+            pauseIsWatchOnly = decision.muteIsWatchOnly
+            _uiState.update {
+                it.copy(pausedUntilElapsedMs = pausedUntilElapsed, pauseIsWatchOnly = pauseIsWatchOnly)
+            }
+            updateAlerting()
         }
         when (decision.action) {
             LinkAlertAction.LINK_LOSS_PULSE -> {
@@ -645,30 +708,35 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
             }
 
             LinkAlertAction.FAULT_PULSE -> {
-                Log.w(tag, "phone entered fault: pulse")
+                Log.w(tag, "phone fault confirmed: pulse")
                 alerter.pulse(LinkAlertPolicy.PULSE_DURATION_MS)
+                saveLastFaultPulseAt(linkPolicy.lastFaultPulseAtElapsed)
             }
 
             LinkAlertAction.NONE -> Unit
         }
-        scheduleLinkCheck(decision.nextEvaluationAtMs)
+        scheduleLinkCheck(decision.nextEvaluationAtElapsedMs)
     }
 
     /**
-     * Make sure a wake-up alarm is pending no later than [atWallMs]. An earlier pending
-     * alarm is kept, so while the phone is connected this costs about one AlarmManager
-     * call and one wake-up a minute (and the CPU is woken every ~5 s by the phone anyway).
+     * Keep the single wake-up alarm at [atElapsed] (elapsed realtime), moving it whenever the
+     * policy's next evaluation time changes (see linkCheckTriggerAt). While the phone is
+     * connected each message pushes it back, which costs one binder call and no wake-up;
+     * when the link drops it fires when the first pulse is due. The same PendingIntent
+     * replaces the pending alarm, so alarms never stack.
      *
      * setExactAndAllowWhileIdle (API 23+) fires in Doze too, subject to the platform's
-     * allow-while-idle rate limits. On API 31+ it needs the exact-alarm permission
-     * (SCHEDULE_EXACT_ALARM, granted by default on 31-32, user-granted on 33+); without
-     * it we fall back to the inexact setAndAllowWhileIdle, which may fire late.
+     * allow-while-idle rate limits. On API 31+ it needs SCHEDULE_EXACT_ALARM: pre-granted
+     * on API 31-33 (the user can revoke it); on API 34+ denied by default for new installs
+     * of apps targeting 33+ (kept on upgrade from an earlier Android version, denied after
+     * backup/restore). Without it we fall back to the inexact setAndAllowWhileIdle, which
+     * may fire many minutes late in Doze. canScheduleExactAlarms() is checked on every call.
      */
-    private fun scheduleLinkCheck(atWallMs: Long) {
-        val now = System.currentTimeMillis()
-        if (scheduledLinkCheckAtMs in (now + 1)..atWallMs) return
-        val delayMs = (atWallMs - now).coerceAtLeast(MIN_LINK_CHECK_DELAY_MS)
-        val triggerAt = SystemClock.elapsedRealtime() + delayMs
+    private fun scheduleLinkCheck(atElapsed: Long) {
+        val now = SystemClock.elapsedRealtime()
+        val triggerAt = linkCheckTriggerAt(
+            scheduledLinkCheckAtElapsed, atElapsed, now, MIN_LINK_CHECK_DELAY_MS
+        ) ?: return
         val type = AlarmManager.ELAPSED_REALTIME_WAKEUP
         try {
             if (canScheduleExactAlarms()) {
@@ -680,12 +748,11 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
                 }
                 alarmManager.setAndAllowWhileIdle(type, triggerAt, linkCheckIntent)
             }
-            scheduledLinkCheckAtMs = now + delayMs
         } catch (e: SecurityException) {
             Log.e(tag, "Cannot schedule exact link check, using inexact", e)
             alarmManager.setAndAllowWhileIdle(type, triggerAt, linkCheckIntent)
-            scheduledLinkCheckAtMs = now + delayMs
         }
+        scheduledLinkCheckAtElapsed = triggerAt
     }
 
     private fun canScheduleExactAlarms(): Boolean =
@@ -807,6 +874,8 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
 
         private const val PREFS_NAME = "osd_watch_prefs"
         private const val PREF_VIBRATE_ON_LINK_LOSS = "vibrate_on_link_loss"
+        private const val PREF_LAST_FAULT_PULSE_ELAPSED = "last_fault_pulse_elapsed"
+        private const val PREF_LAST_FAULT_PULSE_BOOT_COUNT = "last_fault_pulse_boot_count"
 
         private const val SAMPLE_FREQ_HZ = 25
         private const val ACCEL_SAMPLE_PERIOD_US = 1_000_000 / SAMPLE_FREQ_HZ

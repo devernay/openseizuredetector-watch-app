@@ -11,5 +11,9 @@ The initial results are disappointing - the battery drains in just over 6 hours,
 and the discussion here:  https://github.com/orgs/OpenSeizureDetector/discussions/69
 
 
+## Muting from the watch
+
+"Mute alarms 10m/30m" on the watch always silences the watch's own alerts at once, even when the phone cannot be reached. The phone is asked to mute too, but only phone apps that handle `/osd/user_action` (the `feature/aw-mute-dismiss` branch of the OSD phone app) act on it. Against other phone apps, the watch mute does **not** mute the phone, and the watch shows "Paused m:ss (watch only)" while the phone has not confirmed the mute.
+
 
 Graham (graham@openseizuredetector.org.uk)

@@ -1,5 +1,6 @@
 package uk.org.openseizuredetector.presentation
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
@@ -34,6 +36,7 @@ import uk.org.openseizuredetector.presentation.theme.OpenSeizureDetectorWatchThe
 import uk.org.openseizuredetector.service.AlarmStates
 import uk.org.openseizuredetector.service.SensorDataService
 import uk.org.openseizuredetector.service.WatchUiState
+import java.util.Locale
 
 @Composable
 fun OsdApp(service: SensorDataService?) {
@@ -74,24 +77,25 @@ private fun OsdScreen(
     onDismiss: () -> Unit,
     onVibrateOnLinkLossChange: (Boolean) -> Unit,
 ) {
-    // Ticking clock so the pause countdown updates once a second
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(state.pausedUntilMillis) {
-        while (state.pausedUntilMillis > System.currentTimeMillis()) {
-            now = System.currentTimeMillis()
+    // Ticking clock so the pause countdown updates once a second. Elapsed realtime, like
+    // the service's deadlines, so a wall-clock step does not move the countdowns.
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(state.pausedUntilElapsedMs) {
+        while (state.pausedUntilElapsedMs > SystemClock.elapsedRealtime()) {
+            now = SystemClock.elapsedRealtime()
             delay(1000)
         }
-        now = System.currentTimeMillis()
+        now = SystemClock.elapsedRealtime()
     }
     // ... and the "NO PHONE m:ss" link-loss duration
-    LaunchedEffect(state.phoneConnected, state.lastAlarmStateAtMillis) {
+    LaunchedEffect(state.phoneConnected, state.lastAlarmStateAtElapsedMs) {
         while (!state.phoneConnected) {
-            now = System.currentTimeMillis()
+            now = SystemClock.elapsedRealtime()
             delay(1000)
         }
-        now = System.currentTimeMillis()
+        now = SystemClock.elapsedRealtime()
     }
-    val paused = state.pausedUntilMillis > now
+    val paused = state.pausedUntilElapsedMs > now
 
     ScalingLazyColumn(modifier = Modifier.fillMaxSize()) {
         item { StatusBanner(state, now) }
@@ -157,7 +161,10 @@ private fun OsdScreen(
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center,
                         text = if (paused) {
-                            "Paused ${formatCountdown(state.pausedUntilMillis - now)}\nTap to resume"
+                            // "watch only": the phone has not confirmed the mute, so it may
+                            // still alarm (e.g. a phone app without watch-mute support)
+                            val scope = if (state.pauseIsWatchOnly) " (watch only)" else ""
+                            "Paused ${formatCountdown(state.pausedUntilElapsedMs - now)}$scope\nTap to resume"
                         } else {
                             "Mute alarms 10m"
                         }
@@ -192,7 +199,7 @@ private fun OsdScreen(
                 checked = state.vibrateOnLinkLoss,
                 onCheckedChange = onVibrateOnLinkLossChange,
                 colors = ToggleChipDefaults.toggleChipColors(),
-                label = { Text("Vibrate when phone link lost") },
+                label = { Text("Vibrate if link lost") },
                 toggleControl = { Switch(checked = state.vibrateOnLinkLoss) },
             )
         }
@@ -225,6 +232,8 @@ private fun LatencyText(state: WatchUiState) {
 
 @Composable
 private fun StatusBanner(state: WatchUiState, now: Long) {
+    val isFault = state.phoneConnected &&
+            (state.alarmState == AlarmStates.FAULT || state.alarmState == AlarmStates.NETFAULT)
     val (color, label) = when {
         !state.phoneConnected -> Color(0xFF616161) to noPhoneLabel(state, now)
         state.alarmState in AlarmStates.ALARMING -> Color(0xFFC62828) to stateLabel(state)
@@ -248,6 +257,9 @@ private fun StatusBanner(state: WatchUiState, now: Long) {
             fontWeight = FontWeight.Bold,
             color = Color.White,
             text = label,
+            // The phone's fault phrase is unbounded: state name plus one ellipsised line
+            maxLines = if (isFault) 2 else Int.MAX_VALUE,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -257,8 +269,8 @@ private fun stateLabel(state: WatchUiState): String =
 
 /** "NO PHONE" plus the time since the last message from the phone, if there was one. */
 private fun noPhoneLabel(state: WatchUiState, now: Long): String =
-    if (state.lastAlarmStateAtMillis > 0) {
-        "NO PHONE ${formatCountdown(now - state.lastAlarmStateAtMillis)}"
+    if (state.lastAlarmStateAtElapsedMs > 0) {
+        "NO PHONE ${formatCountdown(now - state.lastAlarmStateAtElapsedMs)}"
     } else {
         "NO PHONE"
     }
@@ -281,7 +293,7 @@ private fun alertSettingsStatus(state: WatchUiState): String = buildList {
 
 private fun formatCountdown(millis: Long): String {
     val totalSec = (millis / 1000).coerceAtLeast(0)
-    return "%d:%02d".format(totalSec / 60, totalSec % 60)
+    return String.format(Locale.ROOT, "%d:%02d", totalSec / 60, totalSec % 60)
 }
 
 private fun formatDuration(millis: Long): String {
@@ -291,6 +303,6 @@ private fun formatDuration(millis: Long): String {
     return if (totalSec < 60) {
         "${totalSec}s"
     } else {
-        "%d:%02d".format(totalSec / 60, totalSec % 60)
+        String.format(Locale.ROOT, "%d:%02d", totalSec / 60, totalSec % 60)
     }
 }

@@ -51,14 +51,17 @@ data class WatchUiState(
     val heartRate: Int = -1,
     val batteryPc: Int = -1,
     val phoneConnected: Boolean = false,
-    val pausedUntilMillis: Long = 0,
+    /** End of the effective mute, SystemClock.elapsedRealtime() ms; 0 when not muted. */
+    val pausedUntilElapsedMs: Long = 0,
+    /** The mute is the watch's own: the phone has not confirmed it (and may still alarm). */
+    val pauseIsWatchOnly: Boolean = false,
     val audibleAlarmEnabled: Boolean = true,
     val vibrateOnlyAlerts: Boolean = false,
     val audibleWarningEnabled: Boolean = true,
     val lastAlarmLatencyMs: Long = -1,
     val lastAlarmStateAgeMs: Long = -1,
-    /** Wall-clock time of the last /osd/alarm_state, 0 if none received yet. */
-    val lastAlarmStateAtMillis: Long = 0,
+    /** SystemClock.elapsedRealtime() of the last /osd/alarm_state, 0 if none received yet. */
+    val lastAlarmStateAtElapsedMs: Long = 0,
     val vibrateOnLinkLoss: Boolean = true,
     val lastAlarmStateSeq: Long = -1,
 )
