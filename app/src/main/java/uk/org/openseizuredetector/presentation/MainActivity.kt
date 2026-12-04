@@ -2,7 +2,6 @@ package uk.org.openseizuredetector.presentation
 
 import android.Manifest
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
@@ -86,10 +85,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // No BIND_AUTO_CREATE: the service is only created by startAndBindService(),
+        // after the permission request has been answered, so monitoring does not start
+        // while the permission dialog is still open. The binding connects as soon as
+        // the service is started. This is defence in depth only: what prevents the
+        // API 34+ startForeground(type health) SecurityException is the
+        // HIGH_SAMPLING_RATE_SENSORS declaration in AndroidManifest.xml, which also
+        // covers the boot, sticky-restart and notification-action start paths.
         bindService(
             Intent(this, SensorDataService::class.java),
             serviceConnection,
-            Context.BIND_AUTO_CREATE
+            0
         )
         isBound = true
     }
