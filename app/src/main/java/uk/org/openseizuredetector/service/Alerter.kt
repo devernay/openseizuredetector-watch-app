@@ -20,6 +20,7 @@ import android.util.Log
  *  - WARNING: repeating vibration
  *  - ALARM: repeating vibration plus an audible beep (if the watch has a speaker;
  *    otherwise a harsher vibration pattern)
+ *  - phone link lost / phone FAULT: a single short pulse ([pulse])
  *
  * Vibration uses USAGE_ALARM so it still fires when the watch is in
  * do-not-disturb / bedtime mode.
@@ -54,6 +55,12 @@ class Alerter(private val context: Context) {
     private val beepWakeLock: PowerManager.WakeLock =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OSD:alarmBeep")
+            .apply { setReferenceCounted(false) }
+
+    // Held only around a single link-loss / fault pulse, with a timeout.
+    private val pulseWakeLock: PowerManager.WakeLock =
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OSD:linkPulse")
             .apply { setReferenceCounted(false) }
 
     private var toneGenerator: ToneGenerator? = null
@@ -94,6 +101,25 @@ class Alerter(private val context: Context) {
         mode = nextMode
     }
 
+    /**
+     * One short vibration pulse for link loss / phone fault. Same alarm-usage vibration
+     * path as the alarms (gets through DND / bedtime), no sound. Skipped while a warning or
+     * alarm is vibrating, since that already has the wearer's attention and vibrate()
+     * would cancel its repeating pattern.
+     *
+     * May be called from an AlarmManager wake-up with the screen off: the short timed
+     * wakelock keeps the CPU up for the pulse itself, and then lapses by itself.
+     */
+    fun pulse(durationMs: Long) {
+        if (mode != Mode.OFF) {
+            Log.i(tag, "pulse() skipped - mode=$mode")
+            return
+        }
+        Log.i(tag, "pulse(${durationMs}ms)")
+        pulseWakeLock.acquire(durationMs + PULSE_WAKELOCK_MARGIN_MS)
+        vibrate(longArrayOf(0, durationMs), repeat = -1)
+    }
+
     fun stopAll() {
         if (mode == Mode.OFF) return
         Log.i(tag, "stopAll()")
@@ -106,22 +132,23 @@ class Alerter(private val context: Context) {
         stopAll()
     }
 
-    private fun vibrate(pattern: LongArray) {
+    /** [repeat] is the waveform repeat index: 0 repeats the whole pattern, -1 plays it once. */
+    private fun vibrate(pattern: LongArray, repeat: Int = 0) {
         vibrator.cancel()
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                 vibrator.vibrate(
-                    VibrationEffect.createWaveform(pattern, 0),
+                    VibrationEffect.createWaveform(pattern, repeat),
                     VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)
                 )
 
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0), alarmAudioAttrs)
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, repeat), alarmAudioAttrs)
 
             else ->
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(pattern, 0, alarmAudioAttrs)
+                vibrator.vibrate(pattern, repeat, alarmAudioAttrs)
         }
     }
 
@@ -158,5 +185,7 @@ class Alerter(private val context: Context) {
 
         // Comfortably longer than one beep interval, so the lock never lapses between beeps
         private const val BEEP_WAKELOCK_TIMEOUT_MS = BEEP_INTERVAL_MS + 1000L
+
+        private const val PULSE_WAKELOCK_MARGIN_MS = 500L
     }
 }
