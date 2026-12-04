@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "uk.org.openseizuredetector"
-        minSdk = 36
+        minSdk = 25
         targetSdk = 36
         versionCode = 5
         versionName = "0.0.5"
@@ -53,6 +53,7 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.fragment.ktx)
     implementation(libs.core.splashscreen)
+    testImplementation(libs.junit)
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.ui.test.junit4)
     debugImplementation(libs.ui.tooling)
