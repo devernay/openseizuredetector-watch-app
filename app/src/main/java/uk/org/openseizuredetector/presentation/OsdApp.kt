@@ -24,8 +24,11 @@ import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.material.Chip
 import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material.MaterialTheme
+import androidx.wear.compose.material.Switch
 import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
+import androidx.wear.compose.material.ToggleChip
+import androidx.wear.compose.material.ToggleChipDefaults
 import kotlinx.coroutines.delay
 import uk.org.openseizuredetector.presentation.theme.OpenSeizureDetectorWatchTheme
 import uk.org.openseizuredetector.service.AlarmStates
@@ -55,6 +58,7 @@ fun OsdApp(service: SensorDataService?) {
                     onPause = service::requestPauseAlarms,
                     onCancelPause = service::cancelPause,
                     onDismiss = service::dismissAlarm,
+                    onVibrateOnLinkLossChange = service::setVibrateOnLinkLoss,
                 )
             }
             TimeText()
@@ -68,6 +72,7 @@ private fun OsdScreen(
     onPause: (Long) -> Unit,
     onCancelPause: () -> Unit,
     onDismiss: () -> Unit,
+    onVibrateOnLinkLossChange: (Boolean) -> Unit,
 ) {
     // Ticking clock so the pause countdown updates once a second
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -78,10 +83,18 @@ private fun OsdScreen(
         }
         now = System.currentTimeMillis()
     }
+    // ... and the "NO PHONE m:ss" link-loss duration
+    LaunchedEffect(state.phoneConnected, state.lastAlarmStateAtMillis) {
+        while (!state.phoneConnected) {
+            now = System.currentTimeMillis()
+            delay(1000)
+        }
+        now = System.currentTimeMillis()
+    }
     val paused = state.pausedUntilMillis > now
 
     ScalingLazyColumn(modifier = Modifier.fillMaxSize()) {
-        item { StatusBanner(state) }
+        item { StatusBanner(state, now) }
 
         item {
             Text(
@@ -172,6 +185,17 @@ private fun OsdScreen(
                 )
             }
         }
+
+        item {
+            ToggleChip(
+                modifier = Modifier.fillMaxWidth(),
+                checked = state.vibrateOnLinkLoss,
+                onCheckedChange = onVibrateOnLinkLossChange,
+                colors = ToggleChipDefaults.toggleChipColors(),
+                label = { Text("Vibrate when phone link lost") },
+                toggleControl = { Switch(checked = state.vibrateOnLinkLoss) },
+            )
+        }
     }
 }
 
@@ -200,15 +224,15 @@ private fun LatencyText(state: WatchUiState) {
 }
 
 @Composable
-private fun StatusBanner(state: WatchUiState) {
+private fun StatusBanner(state: WatchUiState, now: Long) {
     val (color, label) = when {
-        !state.phoneConnected -> Color(0xFF616161) to "NO PHONE"
+        !state.phoneConnected -> Color(0xFF616161) to noPhoneLabel(state, now)
         state.alarmState in AlarmStates.ALARMING -> Color(0xFFC62828) to stateLabel(state)
         state.alarmState == AlarmStates.WARNING -> Color(0xFFFFA000) to stateLabel(state)
         state.alarmState == AlarmStates.MUTE -> Color(0xFF1565C0) to stateLabel(state)
         state.alarmState == AlarmStates.OK -> Color(0xFF2E7D32) to stateLabel(state)
         state.alarmState == AlarmStates.FAULT ||
-                state.alarmState == AlarmStates.NETFAULT -> Color(0xFFEF6C00) to stateLabel(state)
+                state.alarmState == AlarmStates.NETFAULT -> Color(0xFFEF6C00) to faultLabel(state)
         else -> Color(0xFF616161) to "WAITING…"
     }
     Box(
@@ -230,6 +254,21 @@ private fun StatusBanner(state: WatchUiState) {
 
 private fun stateLabel(state: WatchUiState): String =
     state.alarmPhrase.ifBlank { AlarmStates.name(state.alarmState) }
+
+/** "NO PHONE" plus the time since the last message from the phone, if there was one. */
+private fun noPhoneLabel(state: WatchUiState, now: Long): String =
+    if (state.lastAlarmStateAtMillis > 0) {
+        "NO PHONE ${formatCountdown(now - state.lastAlarmStateAtMillis)}"
+    } else {
+        "NO PHONE"
+    }
+
+/** FAULT / NET FAULT, with the phone's alarm_phrase underneath when it says more. */
+private fun faultLabel(state: WatchUiState): String {
+    val name = AlarmStates.name(state.alarmState)
+    val phrase = state.alarmPhrase.trim()
+    return if (phrase.isEmpty() || phrase.equals(name, ignoreCase = true)) name else "$name\n$phrase"
+}
 
 private fun alertSettingsStatus(state: WatchUiState): String = buildList {
     if (!state.audibleAlarmEnabled) {
