@@ -57,5 +57,8 @@ data class WatchUiState(
     val audibleWarningEnabled: Boolean = true,
     val lastAlarmLatencyMs: Long = -1,
     val lastAlarmStateAgeMs: Long = -1,
+    /** Wall-clock time of the last /osd/alarm_state, 0 if none received yet. */
+    val lastAlarmStateAtMillis: Long = 0,
+    val vibrateOnLinkLoss: Boolean = true,
     val lastAlarmStateSeq: Long = -1,
 )
