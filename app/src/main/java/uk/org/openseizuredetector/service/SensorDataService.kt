@@ -422,8 +422,14 @@ class SensorDataService : Service(), SensorEventListener, MessageClient.OnMessag
     }
 
     /**
-     * Dismiss a false alarm: silence the watch immediately and tell the phone to
-     * accept the alarm (which also mutes its audible alarms for its default period).
+     * Dismiss a false alarm: silence the watch's own alerts for DISMISS_GRACE_MS, or until
+     * the phone answers with OK or MUTE, and send the phone an "accept".
+     *
+     * The phone does not mute anything for an accept: SdServer.acceptAlarm() (Android_Pebble_SD)
+     * clears its standing (latched) alarm flags, and it neither cancels nor restarts a pending
+     * SMS countdown.  Once no countdown is pending, the accept ends the SMS episode, so an alarm
+     * that still stands sends a fresh SMS / phone call alarm.  Use Mute (requestPauseAlarms())
+     * to stop the phone's alarms, SMS and calls.
      */
     fun dismissAlarm() {
         Log.i(tag, "dismissAlarm()")
