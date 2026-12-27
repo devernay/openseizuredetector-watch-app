@@ -18,7 +18,7 @@ The core architecture is: **Foreground Service + MessageClient + Compose UI**.
 
 - **Kotlin**: 2.2.10
 - **Android Gradle Plugin**: 9.2.1
-- **SDK**: compile/min/target = 36 (Wear OS 5.1+)
+- **SDK**: compile/min/target = 36 (Wear OS 6+)
 - **UI**: Jetpack Compose + Wear Compose Material
 - **Wear comms**: `com.google.android.gms:play-services-wearable:19.0.0`
 - **Minification**: disabled (`isMinifyEnabled = false`)
@@ -158,6 +158,8 @@ Runtime checks in `MainActivity` request:
 ---
 
 ## 11. Build, Run, and Deploy
+
+For setting up the build environment on Linux, macOS or Windows, and for emulator, watch-connection and signing details, see [BUILDING.md](BUILDING.md). It is the reference for build steps; this section is a summary.
 
 ## 11.1 Android Studio (recommended)
 
